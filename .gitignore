@@ -1,0 +1,7 @@
+*.h5ad
+*.pt
+*.csv
+__pycache__/
+*.pyc
+v6/
+checkpoints/
