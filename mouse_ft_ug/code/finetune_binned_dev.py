@@ -192,15 +192,17 @@ def load_data(dataset_name, data_dir):
             else:
                 stable_chr_ranges.append((int(s), int(e)))
 
-        logger.info("mouse_chr_split: %d stable chrs (train), %d event chrs (eval)",
-                    len(stable_chr_ranges), len(event_chr_ranges))
-
-        # tüm hücreler kullanılıyor, sadece genomik bölge değişiyor
+        # reference is the normal cells.
+        is_normal = a.obs["cn_role"].values == "reference"
+        normal_idx = np.where(is_normal)[0]
+        
+        logger.info(f"mouse_chr_split: Training on {len(normal_idx)} normal cells across stable chromosomes.")
+        
         return {
-            "X_log_train": X_log,
-            "gt_cn_train": gt_cn,
+            "X_log_train": X_log[normal_idx],
+            "gt_cn_train": gt_cn[normal_idx],
             "chr_ranges_train": stable_chr_ranges,
-            "X_log_eval": X_log,
+            "X_log_eval": X_log, 
             "gt_cn_eval": gt_cn,
             "chr_ranges_eval": event_chr_ranges,
             "n_genes": n_genes,
