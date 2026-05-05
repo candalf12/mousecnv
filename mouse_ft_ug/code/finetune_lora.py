@@ -229,15 +229,40 @@ def main():
     gt_cn = np.where(np.isnan(gt_cn), -1.0, gt_cn)
 
     stable_chrs, event_chrs = get_chr_ranges_by_type(a)
+    all_chrs = stable_chrs + event_chrs  # Eğitimde her şeyi görsün ki aradaki farkı anlasın
 
-    logger.info("=== Zero-shot baseline ===")
-    pear_stable = evaluate(model, X_log, gt_cn, stable_chrs, bs, mc, device)
-    pear_event  = evaluate(model, X_log, gt_cn, event_chrs,  bs, mc, device)
-    logger.info("Stable chr Pearson: %.4f", pear_stable)
-    logger.info("Event  chr Pearson: %.4f", pear_event)
+    # =====================================================================
+    # 1. STRICT TRAIN / TEST SPLIT (Sızıntıyı Önleyen Kısım)
+    # =====================================================================
+    n_total_cells = X_log.shape[0]
+    np.random.seed(42) # Her çalışmada aynı ayrımı yapmak için sabit seed
+    shuffled_indices = np.random.permutation(n_total_cells)
+    
+    split_idx = int(n_total_cells * 0.8) # %80 Eğitim, %20 Sınav
+    train_idx = shuffled_indices[:split_idx]
+    val_idx = shuffled_indices[split_idx:]
+    
+    X_log_train, gt_cn_train = X_log[train_idx], gt_cn[train_idx]
+    X_log_val, gt_cn_val = X_log[val_idx], gt_cn[val_idx] # Modelin asla görmeyeceği sınav kağıtları
+    
+    logger.info("=== Veri Bölündü (Train/Val Split) ===")
+    logger.info(f"Toplam Hücre: {n_total_cells}")
+    logger.info(f"Eğitim (Train): {len(train_idx)} hücre")
+    logger.info(f"Sınav (Validation): {len(val_idx)} hücre")
 
-    all_chrs = stable_chrs + event_chrs
-    train_ds = MouseChrSplitDataset(X_log, gt_cn, all_chrs, mc)
+    # =====================================================================
+    # 2. ZERO-SHOT BASELINE (Sadece %20'lik Sınav Verisiyle Test)
+    # =====================================================================
+    logger.info("=== Zero-shot baseline (Sadece Görülmemiş %20'lik Val Seti) ===")
+    pear_stable = evaluate(model, X_log_val, gt_cn_val, stable_chrs, bs, mc, device)
+    pear_event  = evaluate(model, X_log_val, gt_cn_val, event_chrs,  bs, mc, device)
+    logger.info("Val Stable chr Pearson: %.4f", pear_stable)
+    logger.info("Val Event  chr Pearson: %.4f", pear_event)
+
+    # =====================================================================
+    # 3. DATALOADER (Sadece %80'lik Train Verisi ve Tüm Kromozomlar)
+    # =====================================================================
+    train_ds = MouseChrSplitDataset(X_log_train, gt_cn_train, all_chrs, mc)
     train_loader = DataLoader(train_ds, batch_size=32, shuffle=True,
                               num_workers=0, drop_last=True)
     optimizer = torch.optim.AdamW(
@@ -245,6 +270,9 @@ def main():
         lr=args.lr, weight_decay=0.01
     )
 
+    # =====================================================================
+    # 4. EĞİTİM DÖNGÜSÜ (TRAINING LOOP)
+    # =====================================================================
     logger.info("Fine-tuning başlıyor: %d epoch", args.epochs)
     for epoch in range(args.epochs):
         model.train()
@@ -265,31 +293,24 @@ def main():
 
         avg_loss = np.mean(losses) if losses else 0
 
+        # Testi de KOPYA ÇEKMEDEN sadece Val setiyle (X_log_val) yapıyoruz:
         if (epoch + 1) % 2 == 0 or epoch == args.epochs - 1:
-            p_stable = evaluate(model, X_log, gt_cn, stable_chrs, bs, mc, device)
-            p_event  = evaluate(model, X_log, gt_cn, event_chrs,  bs, mc, device)
-            logger.info("Epoch %2d | loss=%.4f | stable=%.4f | event=%.4f",
+            p_stable = evaluate(model, X_log_val, gt_cn_val, stable_chrs, bs, mc, device)
+            p_event  = evaluate(model, X_log_val, gt_cn_val, event_chrs,  bs, mc, device)
+            logger.info("Epoch %2d | loss=%.4f | val_stable=%.4f | val_event=%.4f",
                         epoch+1, avg_loss, p_stable, p_event)
         else:
             logger.info("Epoch %2d | loss=%.4f", epoch+1, avg_loss)
 
+    # =====================================================================
+    # 5. MODELİ KAYDET (Emekler boşa gitmesin!)
+    # =====================================================================
     save_path = "../checkpoints/mouse_lora_finetuned.pt"
     torch.save({
         "model_state_dict": model.state_dict(),
-        "config": cfg  
+        "config": cfg 
     }, save_path)
-
-    is_ref = (a.obs["cn_role"].values == "reference")
-    is_tumor = ~is_ref
-
-    p_tumor_event = evaluate(model, X_log[is_tumor], gt_cn[is_tumor],
-                             event_chrs, bs, mc, device)
-    p_ref_event   = evaluate(model, X_log[is_ref],   gt_cn[is_ref],
-                             event_chrs, bs, mc, device)
-
-    
-    logger.info("Tumor hücre event Pearson: %.4f", p_tumor_event)
-    logger.info("Ref   hücre event Pearson: %.4f", p_ref_event)
+    logger.info(f"Efsane model başarıyla kaydedildi: {save_path}")
     logger.info("Bitti.")
 
 
